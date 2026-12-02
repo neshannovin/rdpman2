@@ -1,0 +1,46 @@
+name: Build Windows
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: mingw-w64-ucrt-x86_64-freerdp mingw-w64-ucrt-x86_64-binutils zip
+      - name: Bundle FreeRDP and redistributable dependencies
+        shell: msys2 {0}
+        run: bash package-engine.sh
+      - name: Smoke test portable engine without MSYS2 on PATH
+        shell: pwsh
+        run: |
+          $test = Join-Path $env:RUNNER_TEMP 'flowdesk-engine-check'
+          Expand-Archive app/engine.zip $test
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+          $p = Start-Process "$test/sdl-freerdp.exe" -ArgumentList '/version' -PassThru -Wait -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "Engine check failed: $($p.ExitCode)" }
+          $si = [Diagnostics.ProcessStartInfo]::new("$test/sdl-freerdp.exe")
+          $si.UseShellExecute = $false
+          $si.RedirectStandardInput = $true
+          $si.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
+          $si.ArgumentList.Add('/args-from:stdin')
+          $q = [Diagnostics.Process]::Start($si)
+          $q.StandardInput.Write("/version`n")
+          $q.StandardInput.Close()
+          if (-not $q.WaitForExit(15000)) { $q.Kill(); throw 'Engine stdin check timed out' }
+          if ($q.ExitCode -ne 0) { throw "Engine stdin check failed: $($q.ExitCode)" }
+      - name: Publish WPF application
+        run: dotnet publish app/FlowDesk.csproj -c Release -r win-x64 -o dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FlowDesk-win-x64
+          path: dist/FlowDesk.exe
+          if-no-files-found: error
